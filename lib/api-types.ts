@@ -17,6 +17,11 @@ export interface HttpProxySettingsResponse {
   sources: { http: string; https: string };
 }
 
+export interface ScheduledPromptsResponse {
+  enabled: boolean;
+  jobs: import("./scheduled-prompts").ActiveScheduledJob[];
+}
+
 /** Code mode's one choice (ADR 0006): Automatic writes nothing, Always on adds `+codemode` to the global defaultTools. */
 export type McpCodemodePreference = "automatic" | "always";
 
