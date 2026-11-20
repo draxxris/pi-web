@@ -3553,7 +3553,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   )}
                 </button>
                 {thinkingDropdownOpen && (
-<div className="motion-open-up" style={{
+                  <div className="motion-open-up" style={{
                     position: "absolute", bottom: "calc(100% + 6px)", right: 0,
                     zIndex: 100, background: "var(--bg)", border: "1px solid var(--border)",
                     borderRadius: 8, boxShadow: "0 -4px 16px rgba(0,0,0,0.10)",
