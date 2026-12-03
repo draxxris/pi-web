@@ -14,11 +14,11 @@ import type { BlockingExtensionUiRequest, ExtensionUiRequest, WebCardOnRequest }
 
 /**
  * A request whose answer gates the run: pi's select / confirm / input / editor,
- * or a custom overlay that has not been closed. Everything else (notify,
- * setStatus, setWidget, setTitle, …) only tells the UI something. The TUI blocks
- * on exactly these methods, so a host can tell a session parked on a person from
- * one that is only working. A command's web card placed in the right panel is
- * not one: it stays open beside the chat (a game the agent plays in turn).
+ * or a visible custom overlay that has not been closed. Everything else (notify,
+ * setStatus, setWidget, setTitle, …) only tells the UI something. A hidden overlay
+ * can become visible again, but is not currently asking the person for input. A
+ * command's web card placed in the right panel is also not one: it stays open
+ * beside the chat (a game the agent plays in turn).
  */
 export function isBlockingExtensionUiRequest(
   request: ExtensionUiRequest,
@@ -30,7 +30,7 @@ export function isBlockingExtensionUiRequest(
     case "editor":
       return true;
     case "custom":
-      return request.closed !== true && !isPanelWebCardRequest(request);
+      return request.closed !== true && request.hidden !== true && !isPanelWebCardRequest(request);
     default:
       return false;
   }

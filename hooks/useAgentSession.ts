@@ -670,7 +670,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   hasEarlierMessagesRef.current = hasEarlierMessages;
   earlierTurnCountRef.current = earlierTurnCount;
   isCompactingRef.current = isCompacting;
-  extensionUiCountRef.current = extensionDialogs.length + extensionCustomUis.length;
+  extensionUiCountRef.current = extensionDialogs.length + extensionCustomUis.filter((request) => !request.hidden).length;
 
   // Whether the page wants the stream of `sid` open: the connection asks it
   // before each (re)connect, the debug reader to show it.
@@ -1401,7 +1401,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // grace while hidden. A run that settles while hidden starts the grace again,
   // which also covers extension follow-ups right after prompt_done.
   const eventStreamIdle = !agentRunning && !bashRunning && !isCompacting
-    && extensionDialogs.length === 0 && extensionCustomUis.length === 0;
+    && extensionDialogs.length === 0 && !extensionCustomUis.some((request) => !request.hidden);
   useEffect(() => {
     const sid = session?.id;
     if (!sid || !eventStreamIdle) return;
@@ -3751,13 +3751,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // A request a tool call's web card answers stays off the panel queue unless its card gave
   // up. A command's card takes the panel's place, or a right-panel tab.
   const panelCustomUis = useMemo(
-    () => extensionCustomUis.filter((request) => !request.webCard || !("toolCallId" in request.webCard) || webCardFallbacks.has(request.id)),
+    () => extensionCustomUis.filter((request) => !request.hidden && (!request.webCard || !("toolCallId" in request.webCard) || webCardFallbacks.has(request.id))),
     [extensionCustomUis, webCardFallbacks],
   );
   const webCardWaits = useMemo(() => {
     const waits = new Map<string, string>();
     for (const request of extensionCustomUis) {
-      if (request.webCard && "toolCallId" in request.webCard && !webCardFallbacks.has(request.id)) {
+      if (!request.hidden && request.webCard && "toolCallId" in request.webCard && !webCardFallbacks.has(request.id)) {
         waits.set(request.webCard.toolCallId, request.id);
       }
     }

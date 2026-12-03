@@ -1,6 +1,6 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { createAgentSessionFromServices, createAgentSessionServices, createEventBus, getAgentDir, initTheme, SessionManager, SettingsManager, Theme, type ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS, type OverlayHandle, type OverlayOptions } from "@earendil-works/pi-tui";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
 import { existsSync, statSync, writeFileSync } from "fs";
@@ -164,6 +164,8 @@ type ActiveCustomUi = {
   settled: boolean;
   /** Its card stays in a right-panel tab: the session is idle beside it, and Stop leaves it. */
   inPanel: boolean;
+  /** Overlay visibility is evaluated on each render, as in the TUI. */
+  isHidden?: () => boolean;
 };
 
 /**
@@ -657,7 +659,7 @@ export class AgentSessionWrapper {
 
   /**
    * True while an extension's blocking dialog is unanswered: select, confirm,
-   * input, editor, or a custom overlay still open. The run is parked on a promise
+   * input, editor, or a visible custom overlay still open. The run is parked on a promise
    * only the user can settle, so the sidebar shows awaiting input rather than the
    * running spinner. Never true for an idle session: a custom overlay that
    * outlives its turn is not a parked run.
@@ -2643,12 +2645,9 @@ export class AgentSessionWrapper {
     this.renderExtensionWidget(active);
   }
 
-  private getCustomUiWidth(options: unknown): number {
-    if (!options || typeof options !== "object") return DEFAULT_CUSTOM_UI_COLUMNS;
-    const overlayOptions = (options as { overlayOptions?: unknown }).overlayOptions;
-    const resolved = typeof overlayOptions === "function" ? overlayOptions() : overlayOptions;
-    if (!resolved || typeof resolved !== "object") return DEFAULT_CUSTOM_UI_COLUMNS;
-    const width = (resolved as { width?: unknown }).width;
+  private getCustomUiWidth(overlayOptions: OverlayOptions | undefined): number {
+    if (!overlayOptions) return DEFAULT_CUSTOM_UI_COLUMNS;
+    const width = overlayOptions.width;
     return typeof width === "number" && Number.isFinite(width)
       ? Math.max(40, Math.min(140, Math.round(width)))
       : 92;
@@ -2656,8 +2655,10 @@ export class AgentSessionWrapper {
 
   private emitCustomUiRender(id: string, custom: ActiveCustomUi): void {
     let lines: string[];
+    let hidden = false;
     try {
-      lines = custom.component.render(custom.width);
+      hidden = custom.isHidden?.() ?? false;
+      lines = hidden ? [] : custom.component.render(custom.width);
     } catch (error) {
       lines = [`Extension custom UI render failed: ${error instanceof Error ? error.message : String(error)}`];
     }
@@ -2668,6 +2669,7 @@ export class AgentSessionWrapper {
       id,
       method: "custom",
       lines,
+      ...(hidden ? { hidden: true } : {}),
       ...(claim ? { webCard: this.webCardForRequest(id, claim) } : {}),
     } as ExtensionUiRequest as AgentEvent;
     this.pendingUiRequests.set(id, event);
@@ -2814,6 +2816,7 @@ export class AgentSessionWrapper {
     const custom = this.activeCustomUis.get(id);
     if (!custom || typeof data !== "string") return;
     try {
+      if (custom.isHidden?.()) return;
       custom.component.handleInput?.(data);
       if (this.activeCustomUis.has(id)) this.emitCustomUiRender(id, custom);
     } catch (error) {
@@ -2838,16 +2841,25 @@ export class AgentSessionWrapper {
     if (stopSignal.aborted) return Promise.reject(stopSignal.reason);
 
     const id = randomUUID();
-    const width = this.getCustomUiWidth(options);
+    const customOptions = options as {
+      overlay?: boolean;
+      overlayOptions?: OverlayOptions | (() => OverlayOptions);
+      onHandle?: (handle: OverlayHandle) => void;
+    } | undefined;
+    // Static widths are also the headless terminal's dimensions. Dynamic overlay options
+    // are resolved after the factory, like pi's interactive mode.
+    const width = this.getCustomUiWidth(typeof customOptions?.overlayOptions === "object" ? customOptions.overlayOptions : undefined);
     const scope = commandPromptScope.getStore();
 
     return new Promise<T>((resolve, reject) => {
       let completed = false;
       let outlivesStop = false;
+      let published = false;
+      let createdComponent: CustomUiComponent | undefined;
       const tui = createHeadlessCustomUiTui(
         () => {
           const custom = this.activeCustomUis.get(id);
-          if (custom) this.emitCustomUiRender(id, custom);
+          if (custom && published) this.emitCustomUiRender(id, custom);
         },
         width,
       );
@@ -2893,22 +2905,59 @@ export class AgentSessionWrapper {
             finish(undefined as T);
             return;
           }
+          createdComponent = component as CustomUiComponent;
           // A command's card placed in the panel stays open beside the chat: the command's
           // prompt is handed back (CommandPromptScope), and Stop, which stops a run, leaves it.
           const claim = this.claimedCustomUis.get(id);
           const inPanel = claim !== undefined && "card" in claim && claim.placement === "panel";
+          const overlayOptions = typeof customOptions?.overlayOptions === "function"
+            ? customOptions.overlayOptions() : customOptions?.overlayOptions;
+          let hidden = false;
+          let removed = false;
+          let focused = false;
+          const isHidden = () => removed || hidden || (overlayOptions?.visible?.(tui.terminal.columns, tui.terminal.rows) === false);
           const custom: ActiveCustomUi = {
             component: component as CustomUiComponent,
-            width,
+            width: this.getCustomUiWidth(overlayOptions),
             resolve: (value) => finish(value as T),
             settled: false,
             inPanel,
+            ...(customOptions?.overlay ? { isHidden } : {}),
           };
           this.activeCustomUis.set(id, custom);
           if (inPanel) {
             outlivesStop = true;
             stopSignal.removeEventListener("abort", onStop);
           }
+          if (customOptions?.overlay) {
+            focused = !overlayOptions?.nonCapturing && !isHidden();
+            const redraw = () => {
+              if (published && this.activeCustomUis.get(id) === custom) this.emitCustomUiRender(id, custom);
+            };
+            const handle: OverlayHandle = {
+              hide: () => { removed = true; focused = false; redraw(); },
+              setHidden: (value) => {
+                if (hidden === value) return;
+                hidden = value;
+                focused = !value && !removed && !overlayOptions?.nonCapturing && !isHidden();
+                redraw();
+              },
+              isHidden: () => hidden,
+              focus: () => {
+                if (isHidden() || this.activeCustomUis.get(id) !== custom) return;
+                focused = true;
+                redraw();
+              },
+              unfocus: () => { focused = false; redraw(); },
+              isFocused: () => focused && !isHidden() && this.activeCustomUis.get(id) === custom,
+              // A browser panel has no terminal-relative rectangle.
+              getBounds: () => undefined,
+            };
+            customOptions.onHandle?.(handle);
+          }
+          // onHandle may synchronously call done(), or hide the overlay before the first frame.
+          if (this.activeCustomUis.get(id) !== custom) return;
+          published = true;
           this.emitCustomUiRender(id, custom);
           if (inPanel && scope?.wrapper === this) scope.release();
         })
@@ -2920,7 +2969,11 @@ export class AgentSessionWrapper {
             event: "custom_ui",
             error: error instanceof Error ? error.message : String(error),
           });
-          finish(undefined as T);
+          if (this.activeCustomUis.has(id)) this.closeCustomUi(id, undefined);
+          else {
+            try { createdComponent?.dispose?.(); } catch { /* Ignore dispose errors. */ }
+            finish(undefined as T);
+          }
         });
     });
   }

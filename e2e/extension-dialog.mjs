@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 
 export const extensionSource = `export default function (pi) {
+  // As pi-stereo-view: an invisible startup overlay finishes from onHandle.
+  pi.on("session_start", async (_event, ctx) => {
+    let finish;
+    await ctx.ui.custom((_tui, _theme, _keys, done) => {
+      finish = done;
+      return { render: () => [] };
+    }, { overlay: true, overlayOptions: { visible: () => false, nonCapturing: true }, onHandle: () => finish() });
+  });
   pi.registerCommand("e2e-dialog", {
     handler: async (mode, ctx) => {
       let result;
@@ -32,6 +40,16 @@ export const extensionSource = `export default function (pi) {
           handleInput: (data) => { if (data === "\\x03") done("closed"); },
           invalidate() {},
         }), { overlay: true, overlayOptions: { width: 140 } });
+      } else if (mode === "overlay-hide") {
+        let overlay;
+        result = await ctx.ui.custom((_tui, _theme, _keys, done) => ({
+          render: () => ["E2E hideable panel"],
+          handleInput: (data) => {
+            if (data === "h") { overlay.setHidden(true); setTimeout(() => overlay.setHidden(false), 1800); }
+            if (data === "\\x03") done("closed");
+          },
+          invalidate() {},
+        }), { overlay: true, onHandle: handle => { overlay = handle; } });
       } else if (mode === "card") {
         // A command's web card placed in the panel (ADR 0008), as pi-tic-tac-toe opens its board.
         let count = 0;
@@ -270,7 +288,7 @@ export async function checkExtensionDialogSizing(page, width) {
     return dialog;
   };
   const close = async (dialog, mode, result) => {
-    await dialog.getByRole("button", { name: mode === "panel" ? "Close" : "Cancel", exact: true }).click();
+    await dialog.getByRole("button", { name: mode === "panel" || mode === "overlay-hide" ? "Close" : "Cancel", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
     await page.getByText(`E2E ${mode} result: ${result}`, { exact: true }).waitFor();
     await page.getByRole("button", { name: "Stop agent", exact: true }).waitFor({ state: "hidden" });
@@ -316,6 +334,14 @@ export async function checkExtensionDialogSizing(page, width) {
   if (panelWidth < panelAvailable - 1) assert.equal(await scrollsSideways(panel), false, "A panel that is not capped shows its lines whole");
   assert.ok(panelWidth >= Math.min(920, panelAvailable) - 1, "The panel is never narrower than before");
   await close(panel, "panel", "closed");
+
+  // Hiding keeps the request alive but removes the panel; showing restores it and its keys.
+  const hideable = await start("overlay-hide", null);
+  await hideable.getByText("E2E hideable panel").waitFor();
+  await page.keyboard.press("h");
+  await hideable.waitFor({ state: "hidden" });
+  await hideable.waitFor({ state: "visible" });
+  await close(hideable, "overlay-hide", "closed");
 
   console.log(`PASS: ${width}px extension dialogs fit their content (prose ${Math.round(proseWidth)}px, code ${Math.round(codeWidth)}px, panel ${Math.round(panelWidth)}px of ${Math.round(available)}px)`);
 }

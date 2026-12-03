@@ -70,7 +70,8 @@ Coverage:
 - A local extension checks dialog keyboard navigation, Esc cancellation,
   collapse/expand draft preservation, countdown display, server-side expiry,
   and that `setEditorText` replaces the composer's draft while `pasteToEditor`
-  inserts at the caret.
+  inserts at the caret. An invisible startup overlay finishes from `onHandle`
+  without a panel; another overlay hides and reappears without closing.
 - A session whose folder is gone shows the "Project folder not found" banner
   with Fork into another folder…; the directory picker's choice forks it there
   (pi 1.5.2's Fork), the copy opens with the refused prompt still in its
