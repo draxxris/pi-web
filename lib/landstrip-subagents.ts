@@ -220,11 +220,78 @@ export function landstripSessionBusy(
  * A record is just a line in a session file, so a path it carries is not
  * trusted to point anywhere a person could not have written it.
  */
-export function isLandstripSessionFile(candidate: string): boolean {
-  const root = resolvePath(landstripSessionsRoot());
+export function isLandstripSessionFile(candidate: string, agentDir = getAgentDir()): boolean {
+  const root = resolvePath(landstripSessionsRoot(agentDir));
   const target = resolvePath(candidate);
   const relativePath = relative(root, target);
   return relativePath !== "" && relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath);
+}
+
+/**
+ * Parse a path under `sessions/pi-landstrip/<parentSessionId>/<taskId>/*.jsonl`
+ * into its parent session id and task id, or null if the path does not match.
+ */
+export function parseLandstripSessionPath(
+  candidate: string,
+  agentDir = getAgentDir(),
+): { parentSessionId: string; taskId: string } | null {
+  if (!isLandstripSessionFile(candidate, agentDir)) return null;
+  const root = resolvePath(landstripSessionsRoot(agentDir));
+  const target = resolvePath(candidate);
+  const parts = relative(root, target).split(sep);
+  if (parts.length !== 3) return null;
+  const [parentSessionId, taskId, fileName] = parts;
+  if (!fileName.endsWith(".jsonl")) return null;
+  if (!SESSION_ID_PATTERN.test(parentSessionId) || !SESSION_ID_PATTERN.test(taskId)) return null;
+  return { parentSessionId, taskId };
+}
+
+/**
+ * Resolve a pi-landstrip child session id to its parent session id, task id,
+ * and on-disk file path.
+ */
+export async function findLandstripSessionLocation(
+  sessionId: string,
+): Promise<{ parentSessionId: string; taskId: string; sessionFile: string } | null> {
+  const sessionFile = await findLandstripSessionPath(sessionId);
+  if (!sessionFile) return null;
+  const parsed = parseLandstripSessionPath(sessionFile);
+  if (!parsed) return null;
+  return { ...parsed, sessionFile };
+}
+
+/**
+ * Whether a pi-landstrip task appears to be actively running in another host
+ * process (for example, a CLI `pi` session). Bounded by LANDSTRIP_BUSY_WINDOW_MS
+ * so a crashed external run cannot lock the session forever.
+ */
+export async function isExternalLandstripTaskActive(options: {
+  parentSessionId: string;
+  taskId: string;
+  childSessionFile: string;
+  parentSessionFile?: string;
+  now?: number;
+}): Promise<boolean> {
+  const now = options.now ?? Date.now();
+  const recentFile = (filePath: string | undefined): boolean => {
+    if (!filePath) return false;
+    try {
+      return now - statSync(filePath).mtimeMs < LANDSTRIP_BUSY_WINDOW_MS;
+    } catch {
+      return false;
+    }
+  };
+  if (options.parentSessionFile) {
+    const records = await readLandstripTaskRecords({ sessionFile: options.parentSessionFile });
+    const record = records.find(
+      (entry) => entry.parentSessionId === options.parentSessionId && entry.id === options.taskId,
+    );
+    if (record) {
+      if (record.state !== "queued" && record.state !== "running") return false;
+      return recentFile(options.parentSessionFile) || recentFile(options.childSessionFile);
+    }
+  }
+  return recentFile(options.childSessionFile);
 }
 
 /** A file the record names, if it is a session file where pi-landstrip writes them. */

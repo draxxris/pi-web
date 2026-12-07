@@ -21,6 +21,7 @@ import { readSideRelation, sideOwnEntries } from "@/lib/side-session";
 import { readSessionToolSelection } from "@/lib/session-tool-selection";
 import { deleteSessions } from "@/lib/session-delete";
 import { attachTranscriptNotices, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
+import { isLandstripSessionFile } from "@/lib/landstrip-subagents";
 
 export async function GET(
   req: Request,
@@ -50,6 +51,10 @@ export async function GET(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
+    if (!liveRpc && resolvedPath && isLandstripSessionFile(resolvedPath)) {
+      // pi-landstrip's RPC worker appends directly to the child JSONL file on disk.
+      invalidateSessionManagerCache(resolvedPath);
+    }
     const sm = liveRpc?.inner.sessionManager ?? openSessionManager(resolvedPath!);
     perf?.span("open");
     const filePath = liveRpc?.sessionFile || sm.getSessionFile() || resolvedPath || "";

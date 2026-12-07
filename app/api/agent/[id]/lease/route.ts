@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { hasUnsettledSubagentRun } from "@/lib/subagent-runtime";
+import { renewLandstripChildLease } from "@/lib/landstrip-child-proxy";
 
 // POST /api/agent/[id]/lease - A page renews the session it has selected, whether or not it
 // holds the event stream: the session's idle countdown starts over (renewIdleTimer()), so it
@@ -14,6 +15,12 @@ export async function POST(
   const { id } = await params;
   const session = getRpcSession(id);
   const alive = Boolean(session?.isAlive());
+  if (!alive) {
+    const landstripLease = await renewLandstripChildLease(id);
+    if (landstripLease) {
+      return NextResponse.json(landstripLease, { headers: { "Cache-Control": "no-store" } });
+    }
+  }
   // A wrapper built before a hot reload lacks the method; its own timer still runs.
   if (alive && typeof session!.renewIdleTimer === "function") session!.renewIdleTimer();
   return NextResponse.json({

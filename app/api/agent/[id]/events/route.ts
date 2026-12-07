@@ -3,6 +3,8 @@ import { resolveSessionPath } from "@/lib/session-reader";
 import { getRpcSession, startRpcSession } from "@/lib/rpc-manager";
 import { isValidLivenessHolder } from "@/lib/session-liveness";
 import { describeStreamClient } from "@/lib/stream-client";
+import { isLandstripSessionFile } from "@/lib/landstrip-subagents";
+import { createLandstripChildEventStreamSession } from "@/lib/landstrip-child-proxy";
 
 export const dynamic = "force-dynamic";
 
@@ -29,7 +31,9 @@ export async function GET(
       return new Response("Session not found", { status: 404 });
     }
     if (req.signal.aborted) return new Response(null, { status: 204 });
-    sessionPromise = startRpcSession(id, filePath, undefined).then((result) => result.session);
+    sessionPromise = isLandstripSessionFile(filePath)
+      ? Promise.resolve(createLandstripChildEventStreamSession(id, filePath))
+      : startRpcSession(id, filePath, undefined).then((result) => result.session);
   }
 
   const stream = createAgentEventStream(req, id, sessionPromise, { holder, ...describeStreamClient(req.headers) });

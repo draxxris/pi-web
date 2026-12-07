@@ -71,6 +71,7 @@ import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import { createScheduledPromptsExtension, preferPiWebScheduledPromptsExtension } from "./scheduled-prompts";
 import { isScheduledPromptsEnabled } from "./scheduled-prompts-settings";
 import { isLandstripSessionFile, landstripSessionBusy } from "./landstrip-subagents";
+import { LandstripRuntimeHost, type PiLandstripRuntimeHandle } from "./landstrip-runtime-host";
 import { resolveShellTools } from "./powershell-settings";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
@@ -218,6 +219,8 @@ type AgentSessionWrapperOptions = {
    * (a subagent the controller registers), the session has no cards and claims go unheard.
    */
   webPlugins?: WebPluginHost;
+  /** Discovers pi-landstrip's runtime on this session's event bus for child subagent proxying. */
+  landstripHost?: LandstripRuntimeHost;
   /** A normal session: its cards are what its folder's sessions read without a runtime draw with. */
   rememberWebCards?: boolean;
   exactSystemPrompt?: () => string;
@@ -433,6 +436,7 @@ export class AgentSessionWrapper {
   private pendingUiRequests = new Map<string, AgentEvent>();
   private activeCustomUis = new Map<string, ActiveCustomUi>();
   private readonly webPlugins?: WebPluginHost;
+  private readonly landstripHost?: LandstripRuntimeHost;
   private readonly rememberWebCardsForCwd: boolean;
   /** The custom request whose factory runs right now: a claim emitted from it is for that request. */
   private claimingCustomUiId: string | null = null;
@@ -520,6 +524,8 @@ export class AgentSessionWrapper {
     this.exactSystemPrompt = options.exactSystemPrompt;
     this.chatOnly = options.chatOnly ?? false;
     this.webPlugins = options.webPlugins;
+    this.landstripHost = options.landstripHost;
+    this.landstripHost?.setParentSessionId(inner.sessionId);
     this.rememberWebCardsForCwd = options.rememberWebCards === true;
     this.webPlugins?.onClaim((claim) => this.claimCustomUiForWebCard(claim));
     this.onAgentRunComplete = options.onAgentRunComplete;
@@ -551,6 +557,14 @@ export class AgentSessionWrapper {
       const operation = prompt(...args);
       return duringCompaction ? this.trackManualCompactionWork(operation) : operation;
     };
+  }
+
+  getLandstripRuntime(): PiLandstripRuntimeHandle | null {
+    return this.landstripHost?.getRuntime() ?? null;
+  }
+
+  getActiveLandstripChildSessionIds(): string[] {
+    return this.landstripHost?.activeSubagentChildSessionIds() ?? [];
   }
 
   private trackManualCompactionWork<T>(operation: Promise<T>): Promise<T> {
@@ -1408,6 +1422,7 @@ export class AgentSessionWrapper {
       // mid-run and kills the worker (a 10-minute review died that way).
       if (!this.forceShutdownOnIdle && (this.isRunning()
         || getLiveSubagentStatus(this.sessionId) !== undefined
+        || Boolean(this.landstripHost?.hasActiveTasks())
         || landstripSessionBusy({ sessionId: this.sessionId, sessionFile: this.sessionFile || undefined })
         || hasActiveSessionLivenessProvider({
           sessionId: this.sessionId,
@@ -2292,6 +2307,7 @@ export class AgentSessionWrapper {
     if (!this._alive) return;
     this._alive = false;
     this.closingAt ??= Date.now();
+    this.landstripHost?.dispose();
     this.disposeMcpHost();
     // Tell attached SSE listeners to drop this instance so the browser
     // EventSource errors and reconnects instead of staying OPEN on a dead wrapper.
@@ -3784,6 +3800,9 @@ export function getRunningRpcSessionIds(): string[] {
   const ids = new Set<string>();
   for (const [sessionId, session] of getRegistry()) {
     if (session.isRunning()) ids.add(session.sessionId || sessionId);
+    for (const childId of session.getActiveLandstripChildSessionIds?.() ?? []) {
+      ids.add(childId);
+    }
   }
   return [...ids];
 }
@@ -3943,6 +3962,9 @@ export async function startRpcSession(
   cwd: string | undefined,
   options: RpcSessionStartOptions = {},
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
+  if (sessionFile && isLandstripSessionFile(sessionFile)) {
+    throw new Error("Cannot start an in-process session wrapper for a pi-landstrip child session");
+  }
   const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
   const requestedToolNames = options.toolNames === undefined
     ? undefined
@@ -4096,6 +4118,7 @@ export async function startRpcSession(
     ];
     const eventBus = createEventBus();
     const webPlugins = new WebPluginHost(eventBus);
+    const landstripHost = new LandstripRuntimeHost(eventBus);
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
@@ -4303,6 +4326,7 @@ export async function startRpcSession(
       : undefined;
     const wrapper = new AgentSessionWrapper(inner, {
       webPlugins,
+      landstripHost,
       rememberWebCards: !chatOnly && !subagentResources && !isSideChat,
       exactSystemPrompt,
       chatOnly,

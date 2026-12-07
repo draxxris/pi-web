@@ -4,6 +4,8 @@ import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-ma
 import { cwdMissingBody, missingCwdFromBody } from "@/lib/missing-cwd";
 import { EXTENSION_REPORTED_CODE } from "@/lib/agent-client";
 import { errorMessage } from "@/lib/errors";
+import { isLandstripSessionFile } from "@/lib/landstrip-subagents";
+import { getLandstripChildAgentStatus, handleLandstripChildCommand } from "@/lib/landstrip-child-proxy";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -33,6 +35,9 @@ export async function POST(
       if (!existing?.isAlive() && !filePath) {
         return NextResponse.json({ error: "Session not found" }, { status: 404 });
       }
+      if (filePath && isLandstripSessionFile(filePath)) {
+        throw new Error("Tool settings for a pi-landstrip subagent are managed by its agent configuration");
+      }
       const changed = await setRpcSessionTools(id, filePath, toolNames);
       return NextResponse.json({
         success: true,
@@ -53,6 +58,12 @@ export async function POST(
           ? { code: "prompt_rejected", accepted: false }
           : {}),
       }, { status: 404 });
+    }
+
+    if (isLandstripSessionFile(filePath)) {
+      const result = await handleLandstripChildCommand(id, filePath, body);
+      promptAccepted = body.type === "prompt";
+      return NextResponse.json({ success: true, data: result });
     }
 
     const { session } = await startRpcSession(id, filePath, undefined, {
@@ -85,14 +96,17 @@ export async function GET(
   const { id } = await params;
 
   try {
+    const includeSystemPrompt = new URL(req.url).searchParams.get("systemPrompt") !== "0";
     const session = getRpcSession(id);
     if (!session || !session.isAlive()) {
+      const landstripStatus = await getLandstripChildAgentStatus(id, includeSystemPrompt);
+      if (landstripStatus) return NextResponse.json(landstripStatus);
       return NextResponse.json({ running: false });
     }
 
     const state = await session.send({ type: "get_state" }) as Record<string, unknown>;
     // Status reads leave out the system prompt, most of the reply (agentStatusUrl()).
-    if (new URL(req.url).searchParams.get("systemPrompt") === "0") delete state.systemPrompt;
+    if (!includeSystemPrompt) delete state.systemPrompt;
     return NextResponse.json({ running: true, state });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
