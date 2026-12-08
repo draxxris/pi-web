@@ -32,6 +32,8 @@ import { isPlantUmlLang } from "@/lib/plantuml";
 import { DelimitedTable } from "./DelimitedTable";
 import { isDelimitedTablePath } from "@/lib/delimited-table";
 import { FrontmatterCard } from "./FrontmatterCard";
+import { MarkdownTocFlyout } from "./MarkdownTocFlyout";
+import { collectMarkdownTocHeadings, findActiveTocIndex, scrollToMarkdownHeading, type MarkdownTocItem } from "@/lib/markdown-toc";
 import { MentionIcon } from "./SidebarIcons";
 import { diffGapLabel, parseUnifiedPatch, unifiedDiffLines, type SplitDiffCell, type SplitDiffCellType, type SplitDiffGap, type SplitDiffRow, type UnifiedDiffLine } from "@/lib/patch";
 import type { GitFileDiffResponse } from "@/lib/git-types";
@@ -1584,6 +1586,11 @@ function TextFileViewer({
   const [selectedLineRange, setSelectedLineRange] = useState<SelectedLineRange | null>(null);
   // Whole file for an HTML preview whose source view is still chunked.
   const [htmlFull, setHtmlFull] = useState<{ text?: string; error?: string } | null>(null);
+  const previewRef = useRef<HTMLDivElement | null>(null);
+  const tocButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [tocHeadings, setTocHeadings] = useState<MarkdownTocItem[]>([]);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [activeTocIndex, setActiveTocIndex] = useState<number | null>(null);
 
   onStateChangeRef.current = onStateChange;
   const onOpenFileRef = useRef(onOpenFile);
@@ -1613,6 +1620,7 @@ function TextFileViewer({
     viewerStateRef.current = nextState;
     scrollRestorePendingRef.current = true;
     autoDiffAppliedRef.current = false;
+    setTocOpen(false);
     setDisplayMode(requestedInitialDisplayMode);
     setWrapLines(initialWrapLines);
 
@@ -1864,6 +1872,29 @@ function TextFileViewer({
   );
   // A partly loaded HTML file previews whole, so Load more belongs to its source view.
   const showLoadMore = !!data?.truncated && !(isHtml && effectiveDisplayMode === "preview");
+  useLayoutEffect(() => {
+    if (loading || !isMarkdown || effectiveDisplayMode !== "preview") {
+      setTocHeadings([]);
+      setTocOpen(false);
+      return;
+    }
+    const next = collectMarkdownTocHeadings(previewRef.current);
+    setTocHeadings(next);
+    if (next.length === 0) setTocOpen(false);
+  }, [loading, isMarkdown, effectiveDisplayMode, markdownPreview]);
+
+  useEffect(() => {
+    if (!tocOpen || !isMarkdown || effectiveDisplayMode !== "preview") return;
+    const updateActive = () => {
+      setActiveTocIndex(findActiveTocIndex(previewRef.current, contentRef.current));
+    };
+    updateActive();
+    const content = contentRef.current;
+    if (!content) return;
+    content.addEventListener("scroll", updateActive, { passive: true });
+    return () => content.removeEventListener("scroll", updateActive);
+  }, [tocOpen, isMarkdown, effectiveDisplayMode, tocHeadings]);
+
   const useLightweightSource = sourceLines.length > SOURCE_HIGHLIGHT_MAX_LINES
     && !(effectiveDisplayMode === "diff" && hasGitDiff)
     && !(effectiveDisplayMode === "preview" && hasPreview);
@@ -2219,6 +2250,31 @@ function TextFileViewer({
                 <MentionIcon size={14} />
               </button>
             )}
+            {isMarkdown && effectiveDisplayMode === "preview" && tocHeadings.length > 0 && (
+              <button
+                ref={tocButtonRef}
+                type="button"
+                onClick={() => setTocOpen((open) => !open)}
+                title={t("files.toc")}
+                aria-label={t("files.toc")}
+                aria-expanded={tocOpen}
+                aria-haspopup="dialog"
+                className="file-viewer-icon-button"
+                style={{
+                  background: tocOpen ? "var(--bg-selected)" : "transparent",
+                  color: tocOpen ? "var(--text)" : "var(--text-muted)",
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="8" y1="6" x2="21" y2="6" />
+                  <line x1="11" y1="12" x2="21" y2="12" />
+                  <line x1="8" y1="18" x2="21" y2="18" />
+                  <line x1="3" y1="6" x2="3.01" y2="6" />
+                  <line x1="6" y1="12" x2="6.01" y2="12" />
+                  <line x1="3" y1="18" x2="3.01" y2="18" />
+                </svg>
+              </button>
+            )}
             {/* A split diff always wraps (see SplitDiffView): no wrap choice to offer there. */}
             {(effectiveDisplayMode === "source" || (effectiveDisplayMode === "diff" && diffLayout === "stacked")) && !isBinary && (
               <>
@@ -2248,6 +2304,26 @@ function TextFileViewer({
           {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
         </div>
       </div>
+
+      {tocOpen && isMarkdown && effectiveDisplayMode === "preview" && tocHeadings.length > 0 && (
+        <MarkdownTocFlyout
+          headings={tocHeadings}
+          activeIndex={activeTocIndex}
+          toggleButtonRef={tocButtonRef}
+          onSelect={(item) => {
+            if (contentRef.current && previewRef.current) {
+              scrollToMarkdownHeading(contentRef.current, previewRef.current, item);
+            }
+            setTocOpen(false);
+          }}
+          onClose={(reason) => {
+            setTocOpen(false);
+            if (reason === "escape") {
+              tocButtonRef.current?.focus({ preventScroll: true });
+            }
+          }}
+        />
+      )}
 
       {showLoadMore && data?.truncated && (
         <div
@@ -2311,6 +2387,7 @@ function TextFileViewer({
           />
         ) : isMarkdown && effectiveDisplayMode === "preview" ? (
           <div
+            ref={previewRef}
             className="markdown-body markdown-file-preview"
             style={{ padding: "24px 32px" }}
           >
